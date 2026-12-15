@@ -55,6 +55,7 @@ import {
   type AtlBatch,
   type ComponentPartsRecord,
 } from "../api/aircraftTechnicalLogApi";
+import { RELIABILITY_MONITORING_NATURES } from "../utils/reliabilityMonitoringNature";
 import { getAircraftById } from "../api/aircraftApi";
 import apiClient from "../api/index";
 import { getAtlStoredUploadFilePath } from "../api/fileUploadApi";
@@ -1285,9 +1286,14 @@ export function Operation() {
     }
   }, [showAtlBatchFilter]);
 
+  const listNatures =
+    groupBy === "reliabilityMonitoring"
+      ? RELIABILITY_MONITORING_NATURES
+      : undefined;
+
   const listQueryKey = `${effectiveAircraftId}|${selectedSequenceNo}|${workStatusFilter}|${itemsPerPage}|${
     selectedAtlBatchFk ?? ""
-  }|${sequenceSort}`;
+  }|${sequenceSort}|${groupBy}`;
 
   // Fleet Time list: GET /api/v1/aircraft-technical-log/paged
   // Opens with every batch for this aircraft, sorted by sequence_no descending.
@@ -1321,7 +1327,8 @@ export function Operation() {
           effectiveAircraftId,
           sortParam,
           workStatusFilter || undefined,
-          selectedAtlBatchFk
+          selectedAtlBatchFk,
+          listNatures
         );
         if (cancelled) return;
         setFleetTimeRecords(
@@ -1355,6 +1362,8 @@ export function Operation() {
     workStatusFilter,
     selectedAtlBatchFk,
     listQueryKey,
+    groupBy,
+    listNatures,
   ]);
 
   const paginatedRecords = fleetTimeRecords;
@@ -1368,7 +1377,8 @@ export function Operation() {
       effectiveAircraftId,
       sortParam,
       workStatusFilter || undefined,
-      selectedAtlBatchFk
+      selectedAtlBatchFk,
+      listNatures
     );
     return {
       items: Array.isArray(response.items) ? response.items : [],
@@ -2042,7 +2052,8 @@ export function Operation() {
           effectiveAircraftId,
           sequenceSort === "asc" ? "sequence_no" : "-sequence_no",
           workStatusFilter || undefined,
-          selectedAtlBatchFk
+          selectedAtlBatchFk,
+          listNatures
         )
       );
 
@@ -2306,7 +2317,8 @@ export function Operation() {
           effectiveAircraftId,
           sequenceSort === "asc" ? "sequence_no" : "-sequence_no",
           workStatusFilter || undefined,
-          selectedAtlBatchFk
+          selectedAtlBatchFk,
+          listNatures
         ),
       ]);
       setAircraft(toCamelDeep(aircraftRes.data) as Aircraft);

@@ -188,4 +188,35 @@ describe("DataTablePagination", () => {
     );
     expect(screen.getByText("Rows per page:")).toBeTruthy();
   });
+
+  it("keeps an explicit 10 / 25 / 50 / 100 page size", () => {
+    const onItemsPerPageChange = vi.fn();
+    render(
+      <DataTablePagination
+        currentPage={1}
+        totalPages={2}
+        totalItems={12}
+        itemsPerPage={10}
+        pageItemCount={10}
+        totalLabel="flags"
+        pageSizeOptions={[10, 25, 50, 100]}
+        enforceApiPageSizes={false}
+        onPageChange={vi.fn()}
+        onItemsPerPageChange={onItemsPerPageChange}
+      />
+    );
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).toBe("10");
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      "10",
+      "25",
+      "50",
+      "100",
+    ]);
+    expect(screen.getByText("1–10")).toBeTruthy();
+    expect(screen.getByText("12")).toBeTruthy();
+    expect(onItemsPerPageChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Next" })).not.toBeDisabled();
+  });
 });
