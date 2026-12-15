@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Loader2, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -23,13 +23,18 @@ import { buildTechnicalLogbookAtlRoute } from "../../utility/technicalLogbookRou
 import { formatApiErrorMessage } from "../../utils/formatApiErrorMessage";
 import { DataTablePagination } from "../ui/DataTablePagination";
 import {
-  API_PAGE_SIZE_OPTIONS,
-  DEFAULT_API_PAGE_SIZE,
-} from "../../constants/pagination";
+  DATA_QUALITY_FLAG_PAGE_SIZES,
+  DATA_QUALITY_SEARCH_DEBOUNCE_MS,
+  DEFAULT_DATA_QUALITY_FLAG_PAGE_SIZE,
+  clampDataQualityFlagPage,
+  filterDataQualityFlags,
+  normalizeDataQualityFlagPageSize,
+  paginateDataQualityFlags,
+} from "./dataQualityFlagsQuery";
 import { Skeleton } from "../ui/skeleton";
 import { ViewTechnicalLogbookEntryModal } from "../ViewTechnicalLogbookEntryModal";
 
-const PAGE_SIZE_OPTIONS = [...API_PAGE_SIZE_OPTIONS];
+const PAGE_SIZE_OPTIONS = [...DATA_QUALITY_FLAG_PAGE_SIZES];
 const SELECT_CLASS =
   "h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500";
 
@@ -64,6 +69,7 @@ export function DataQualityFlagsModal({
 }: DataQualityFlagsModalProps) {
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [aircraftFilter, setAircraftFilter] = useState("");
   const [severityFilter, setSeverityFilter] = useState<"" | DataQualitySeverity>(
     ""
@@ -71,7 +77,8 @@ export function DataQualityFlagsModal({
   const [categoryFilter, setCategoryFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"" | DataQualityStatus>("");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(DEFAULT_API_PAGE_SIZE);
+  const [pageSize, setPageSize] = useState(DEFAULT_DATA_QUALITY_FLAG_PAGE_SIZE);
+  const searchGeneration = useRef(0);
   const [aircraftOptions, setAircraftOptions] = useState<AircraftListItem[]>(
     []
   );
@@ -89,7 +96,9 @@ export function DataQualityFlagsModal({
 
   useEffect(() => {
     if (!open) return;
+    searchGeneration.current += 1;
     setSearch("");
+    setAppliedSearch("");
     setAircraftFilter("");
     setSeverityFilter("");
     setCategoryFilter("");
@@ -97,6 +106,17 @@ export function DataQualityFlagsModal({
     setPage(1);
     setRowError(null);
   }, [open, filterKey]);
+
+  useEffect(() => {
+    const generation = ++searchGeneration.current;
+    const delay =
+      search.trim() === "" ? 0 : DATA_QUALITY_SEARCH_DEBOUNCE_MS;
+    const timer = window.setTimeout(() => {
+      if (searchGeneration.current !== generation) return;
+      setAppliedSearch(search);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useOverlayEscape({
     enabled: open,
@@ -152,51 +172,69 @@ export function DataQualityFlagsModal({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [rows]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return rows.filter((row) => {
-      if (aircraftFilter && (row.aircraftTail ?? "") !== aircraftFilter) {
-        return false;
-      }
-      if (severityFilter && row.severity !== severityFilter) return false;
-      if (categoryFilter && row.category !== categoryFilter) return false;
-      if (statusFilter && row.status !== statusFilter) return false;
-      if (!q) return true;
-      const haystack = [
-        row.aircraftTail,
-        row.sequenceNo,
-        row.category,
-        row.description,
-        row.invalidValue,
-        row.severity,
-        row.status,
-        row.dateDetected,
-        row.code,
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [
-    rows,
-    search,
+  const filtered = useMemo(
+    () =>
+      filterDataQualityFlags(rows, {
+        search: appliedSearch,
+        aircraft: aircraftFilter,
+        severity: severityFilter,
+        category: categoryFilter,
+        status: statusFilter,
+      }),
+    [
+      rows,
+      appliedSearch,
+      aircraftFilter,
+      severityFilter,
+      categoryFilter,
+      statusFilter,
+    ]
+  );
+
+  const queryStamp = [
+    appliedSearch,
     aircraftFilter,
     severityFilter,
     categoryFilter,
     statusFilter,
-  ]);
+    String(pageSize),
+  ].join("\0");
+  const [seenQueryStamp, setSeenQueryStamp] = useState(queryStamp);
+  if (seenQueryStamp !== queryStamp) {
+    setSeenQueryStamp(queryStamp);
+    if (page !== 1) setPage(1);
+  } else {
+    const clamped = clampDataQualityFlagPage(page, filtered.length, pageSize);
+    if (clamped !== page) setPage(clamped);
+  }
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const pageSafe = Math.min(page, totalPages);
-  const paged = useMemo(() => {
-    const start = (pageSafe - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, pageSafe, pageSize]);
+  const pageWindow = useMemo(
+    () => paginateDataQualityFlags(filtered, page, pageSize),
+    [filtered, page, pageSize]
+  );
+  const paged = pageWindow.results;
+  const searchPending = search.trim() !== appliedSearch.trim();
+  const hasActiveQuery =
+    search.trim() !== "" ||
+    aircraftFilter !== "" ||
+    severityFilter !== "" ||
+    categoryFilter !== "" ||
+    statusFilter !== "";
 
-  useEffect(() => {
+  const clearQuery = () => {
+    searchGeneration.current += 1;
+    setSearch("");
+    setAppliedSearch("");
+    setAircraftFilter("");
+    setSeverityFilter("");
+    setCategoryFilter("");
+    setStatusFilter("");
     setPage(1);
-  }, [search, aircraftFilter, severityFilter, categoryFilter, statusFilter]);
+  };
+
+  const changePage = (next: number) => {
+    setPage(clampDataQualityFlagPage(next, filtered.length, pageSize));
+  };
 
   const openAtlForRow = async (row: DataQualityFlagRow) => {
     const sequenceNo = row.sequenceNo?.trim();
@@ -321,17 +359,36 @@ export function DataQualityFlagsModal({
         </div>
 
         <div className="min-w-0 shrink-0 space-y-3 border-b border-gray-100 px-5 py-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <div className="relative min-w-0">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-gray-400"
+              aria-hidden
+            />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search registration, sequence, description…"
-              className="h-9 w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="h-9 w-full appearance-none rounded-lg border border-gray-200 bg-white py-2 pl-10 pr-10 text-sm text-gray-800 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden [&::-webkit-search-results-button]:hidden [&::-webkit-search-results-decoration]:hidden"
               aria-label="Search data quality flags"
+              autoComplete="off"
               autoFocus
             />
+            {searchPending ? (
+              <Loader2
+                className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-gray-400"
+                aria-label="Searching"
+              />
+            ) : search ? (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                aria-label="Clear search"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            ) : null}
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-gray-600">
@@ -394,6 +451,17 @@ export function DataQualityFlagsModal({
               </select>
             </label>
           </div>
+          {hasActiveQuery ? (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={clearQuery}
+                className="text-xs font-medium text-blue-700 hover:text-blue-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                Clear search and filters
+              </button>
+            </div>
+          ) : null}
           {(errorMessage || rowError) && (
             <div
               role="alert"
@@ -421,12 +489,20 @@ export function DataQualityFlagsModal({
             <div className="flex min-h-[200px] flex-col items-center justify-center gap-2 px-5 py-10 text-center">
               <AlertTriangle className="h-8 w-8 text-gray-300" aria-hidden />
               <p className="text-sm font-medium text-gray-800">
-                No data quality flags match
+                {errorMessage && rows.length === 0
+                  ? "Couldn't load data quality flags"
+                  : rows.length === 0
+                    ? "No data quality flags for this range"
+                    : "No data quality flags match"}
               </p>
               <p className="max-w-sm text-sm text-gray-500">
-                {errorMessage
-                  ? "Resolve the report error and try again."
-                  : "Try clearing search or filters, or widen the dashboard date/aircraft range."}
+                {errorMessage && rows.length === 0
+                  ? errorMessage
+                  : rows.length === 0
+                    ? "Flags appear when the fuel report finds incomplete or inconsistent ATL records in the selected range."
+                    : statusFilter === "Resolved"
+                      ? "Flags in this report are open issues for the selected range."
+                      : "Try clearing search or filters, or widen the dashboard date and aircraft range."}
               </p>
             </div>
           ) : (
@@ -521,19 +597,22 @@ export function DataQualityFlagsModal({
         </div>
 
         <div className="min-w-0 shrink-0 space-y-3 border-t border-gray-100 bg-white px-5 py-3">
-          {!loading && filtered.length > 0 ? (
+          {!loading ? (
             <DataTablePagination
-              currentPage={pageSafe}
-              totalPages={totalPages}
-              onPageChange={setPage}
-              totalItems={filtered.length}
+              currentPage={pageWindow.page}
+              totalPages={pageWindow.totalPages}
+              onPageChange={changePage}
+              totalItems={pageWindow.totalRecords}
               totalLabel="flags"
-              itemsPerPage={pageSize}
+              itemsPerPage={pageWindow.pageSize}
+              pageItemCount={paged.length}
               onItemsPerPageChange={(size) => {
-                setPageSize(size);
+                setPageSize(normalizeDataQualityFlagPageSize(size));
                 setPage(1);
               }}
               pageSizeOptions={PAGE_SIZE_OPTIONS}
+              enforceApiPageSizes={false}
+              className="border-0 bg-transparent px-0 py-0"
             />
           ) : null}
           <div className="flex justify-end">
