@@ -183,6 +183,14 @@ const FLAG_META: Record<
     category: "Fuel Fields",
     severity: "Warning",
   },
+  missing_oil_fields: {
+    category: "Oil Fields",
+    severity: "Warning",
+  },
+  negative_oil_consumed: {
+    category: "Oil Consumed",
+    severity: "Critical",
+  },
   large_yoy_variance: {
     category: "YoY Flying Hours",
     severity: "Warning",

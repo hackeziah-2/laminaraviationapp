@@ -56,20 +56,39 @@ export type PageSizeSelectProps = {
   disabled?: boolean;
   label?: string;
   className?: string;
+  /**
+   * API list tables snap to 50 / 100 / 500.
+   * In-memory tables pass false and use `options` as given.
+   */
+  enforceApiPageSizes?: boolean;
 };
 
 /** Compact bordered dropdown labeled “Rows per page:”. */
 export function PageSizeSelect({
   id,
   value,
-  options: _options,
+  options,
   onChange,
   disabled = false,
   label = "Rows per page",
   className,
+  enforceApiPageSizes = true,
 }: PageSizeSelectProps) {
   const labelBase = label.replace(/:\s*$/, "").trim();
-  const selected = resolveApiPageSize(value);
+  const customChoices = options.filter(
+    (n) => Number.isFinite(n) && Math.trunc(n) > 0
+  );
+  const choices = enforceApiPageSizes
+    ? [...PAGE_SIZE_OPTIONS]
+    : customChoices.length > 0
+      ? customChoices.map((n) => Math.trunc(n))
+      : [DEFAULT_API_PAGE_SIZE];
+  const numeric = Math.trunc(Number(value));
+  const selected = enforceApiPageSizes
+    ? resolveApiPageSize(value)
+    : choices.includes(numeric)
+      ? numeric
+      : choices[0];
 
   return (
     <div className={cn("inline-flex shrink-0 items-center gap-2", className)}>
@@ -82,7 +101,10 @@ export function PageSizeSelect({
       <select
         id={id}
         value={String(selected)}
-        onChange={(e) => onChange(resolveApiPageSize(e.target.value))}
+        onChange={(e) => {
+          const next = Math.trunc(Number(e.target.value));
+          onChange(enforceApiPageSizes ? resolveApiPageSize(next) : next);
+        }}
         disabled={disabled}
         className={pageSizeSelectClass}
         style={{
@@ -92,7 +114,7 @@ export function PageSizeSelect({
         }}
         aria-label={`${labelBase}, current value ${selected}`}
       >
-        {PAGE_SIZE_OPTIONS.map((n) => (
+        {choices.map((n) => (
           <option key={n} value={String(n)}>
             {n}
           </option>
@@ -111,6 +133,12 @@ export type DataTablePaginationProps = {
   itemsPerPage?: number;
   onItemsPerPageChange?: (size: number) => void;
   pageSizeOptions?: number[];
+  /**
+   * When true (default), page size snaps to 50 / 100 / 500 for API lists.
+   * Set false to keep `pageSizeOptions` and `itemsPerPage` exactly, so an
+   * in-memory table can offer 10 / 25 / 50 / 100 without a false page count.
+   */
+  enforceApiPageSizes?: boolean;
   /** Shown as “{label}:” before the page-size select (no trailing colon in prop). */
   rowsPerPageLabel?: string;
   /**
@@ -123,6 +151,15 @@ export type DataTablePaginationProps = {
   siblingDelta?: number;
   className?: string;
 };
+
+function nearestPageSize(value: number, choices: number[]): number {
+  if (choices.length === 0) {
+    return Math.max(1, Math.trunc(value) || DEFAULT_API_PAGE_SIZE);
+  }
+  return choices.reduce((best, option) =>
+    Math.abs(option - value) < Math.abs(best - value) ? option : best
+  );
+}
 
 const prevNextBtn =
   "px-3 py-1.5 text-gray-700 hover:bg-gray-100 rounded disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-sm";
@@ -138,6 +175,8 @@ export function DataTablePagination({
   totalLabel = "entries",
   itemsPerPage: itemsPerPageProp,
   onItemsPerPageChange,
+  pageSizeOptions,
+  enforceApiPageSizes = true,
   rowsPerPageLabel = "Rows per page",
   disabled = false,
   showRangeText = true,
@@ -148,21 +187,45 @@ export function DataTablePagination({
   const pageSizeId = React.useId();
   const hasItemsPerPage =
     itemsPerPageProp != null && onItemsPerPageChange != null;
+  const customChoicesKey = (pageSizeOptions ?? []).join(",");
+  const customChoices = React.useMemo(
+    () =>
+      customChoicesKey
+        .split(",")
+        .map((part) => Math.trunc(Number(part)))
+        .filter((n) => Number.isFinite(n) && n > 0),
+    [customChoicesKey]
+  );
   const exactPageSize = Math.max(
     1,
-    Math.trunc(Number(itemsPerPageProp)) || DEFAULT_API_PAGE_SIZE
+    Math.trunc(Number(itemsPerPageProp)) ||
+      (enforceApiPageSizes
+        ? DEFAULT_API_PAGE_SIZE
+        : customChoices[0] ?? DEFAULT_API_PAGE_SIZE)
   );
-  /** Selectable sizes stay on 50 / 100 / 500. A fixed page size is used as given. */
+  /** Selectable API sizes stay on 50 / 100 / 500. Custom sizes are used as given. */
   const itemsPerPage = hasItemsPerPage
-    ? resolveApiPageSize(itemsPerPageProp ?? DEFAULT_API_PAGE_SIZE)
+    ? enforceApiPageSizes
+      ? resolveApiPageSize(itemsPerPageProp ?? DEFAULT_API_PAGE_SIZE)
+      : customChoices.includes(exactPageSize)
+        ? exactPageSize
+        : nearestPageSize(exactPageSize, customChoices)
     : exactPageSize;
 
   React.useEffect(() => {
     if (!hasItemsPerPage || itemsPerPageProp == null) return;
+    if (!enforceApiPageSizes && customChoices.length === 0) return;
     if (itemsPerPageProp !== itemsPerPage) {
       onItemsPerPageChange(itemsPerPage);
     }
-  }, [hasItemsPerPage, itemsPerPage, itemsPerPageProp, onItemsPerPageChange]);
+  }, [
+    customChoices,
+    enforceApiPageSizes,
+    hasItemsPerPage,
+    itemsPerPage,
+    itemsPerPageProp,
+    onItemsPerPageChange,
+  ]);
 
   const pageCount = Number.isFinite(pageItemCount)
     ? Math.max(0, Math.trunc(pageItemCount as number))
@@ -221,9 +284,13 @@ export function DataTablePagination({
           <PageSizeSelect
               id={pageSizeId}
               value={itemsPerPage}
-              options={PAGE_SIZE_OPTIONS}
+              options={enforceApiPageSizes ? PAGE_SIZE_OPTIONS : customChoices}
+              enforceApiPageSizes={enforceApiPageSizes}
               onChange={(size) => {
-                onItemsPerPageChange!(resolveApiPageSize(size));
+                const next = enforceApiPageSizes
+                  ? resolveApiPageSize(size)
+                  : size;
+                onItemsPerPageChange!(next);
                 onPageChange(1);
               }}
               disabled={disabled}
